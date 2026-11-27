@@ -985,7 +985,8 @@ private struct MultiroomRow: View {
         case .zone(let zone, _):
             return store.multiroomVolume.zones[zone.id]?.averageVolumeDb ?? VolumeDefaults.limitMinDb
         case .client(let client):
-            return store.multiroomVolume.clients[client.macId]?.volumeDb ?? client.volumeDb
+            return store.zoneDragPreview[client.macId]
+                ?? store.multiroomVolume.clients[client.macId]?.volumeDb ?? client.volumeDb
         }
     }
 
@@ -1001,8 +1002,16 @@ private struct MultiroomRow: View {
     // MARK: Actions
 
     /// Called on every notch of the drag. The thumb already follows locally (see
-    /// `MultiroomVolumeSlider`); here we only THROTTLE the network sends.
+    /// `MultiroomVolumeSlider`), a zone's members through `MiloStore.zoneDragPreview`;
+    /// here we only THROTTLE the network sends.
     private func scrub(_ newValue: Double) {
+        if case .zone(_, let clients) = kind {
+            let members = clients.map { client in
+                (mac: client.macId,
+                 liveDb: store.multiroomVolume.clients[client.macId]?.volumeDb ?? client.volumeDb)
+            }
+            store.previewZoneDrag(members: members, deltaDb: newValue - (pending ?? valueDb))
+        }
         pending = newValue
         let now = Date()
         if now.timeIntervalSince(lastSendAt) >= MultiroomMetrics.sendThrottle {
@@ -1015,6 +1024,7 @@ private struct MultiroomRow: View {
     /// interval), then reset the tracking.
     private func endScrub() {
         if let pending { flushSend(pending) }
+        if isZone { store.endZoneDragPreview() }
         pending = nil
         lastSent = nil
         lastSendAt = .distantPast

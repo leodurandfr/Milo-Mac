@@ -143,6 +143,18 @@ final class MiloStore {
     /// and mute buttons.
     private(set) var multiroomVolume: MultiroomVolume = .empty
 
+    /// What each member's slider shows while its zone's slider is dragged, by MAC.
+    ///
+    /// The zone slider sends a delta at most every `sendThrottle`, and a member's level
+    /// only comes back with the WebSocket echo of that send, so the members' thumbs moved
+    /// in steps, one round trip behind the finger. During the drag they follow it from here
+    /// instead: every member moves by the drag's delta and stops at the limits, as the
+    /// backend moves them (`VolumeService._move`: every member, each room clamped). The
+    /// preview outlives the release by `zonePreviewHoldNanoseconds`, so the last echo lands
+    /// before the live levels take over again.
+    private(set) var zoneDragPreview: [String: Double] = [:]
+    @ObservationIgnored private var zonePreviewGeneration = 0
+
     /// The spinners in progress, indexed by source id ("spotify"…) or by
     /// feature id ("multiroom", "equalizer").
     private(set) var loadingStates: [String: Bool] = [:]
@@ -1267,6 +1279,31 @@ final class MiloStore {
             catch { NSLog("❌ setClientMute failed: %@", error.localizedDescription) }
         }
     }
+
+    /// Moves the members' previewed levels by one step of a zone drag. `members` carries
+    /// each member's live level, the base the first step starts from.
+    func previewZoneDrag(members: [(mac: String, liveDb: Double)], deltaDb: Double) {
+        zonePreviewGeneration += 1
+        let limits = volumeLimits
+        for member in members {
+            let base = zoneDragPreview[member.mac] ?? member.liveDb
+            zoneDragPreview[member.mac] = min(max(base + deltaDb, limits.minDb), limits.maxDb)
+        }
+    }
+
+    /// Hands the members back to their live levels once the drag's last echo is in; a new
+    /// drag started meanwhile keeps its preview.
+    func endZoneDragPreview() {
+        let generation = zonePreviewGeneration
+        Task {
+            try? await Task.sleep(nanoseconds: Self.zonePreviewHoldNanoseconds)
+            if generation == zonePreviewGeneration { zoneDragPreview = [:] }
+        }
+    }
+
+    /// How long the preview outlives the release: the final send and its echo, a LAN
+    /// round trip plus the backend's broadcast, with room to spare.
+    private static let zonePreviewHoldNanoseconds: UInt64 = 600_000_000
 
     /// Applies a volume DELTA to a zone (the backend passes it on to its clients).
     func setZoneVolumeDelta(zoneId: String, deltaDb: Double) {
